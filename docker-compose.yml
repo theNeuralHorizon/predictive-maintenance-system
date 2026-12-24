@@ -9,7 +9,7 @@ services:
       - "8000:8000"
     environment:
       - PYTHONPATH=/app
-      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-production_secret_key_change_me}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}
       - FRONTEND_URL=http://localhost:5173
     volumes:
       - ./backend/reports:/app/backend/reports
