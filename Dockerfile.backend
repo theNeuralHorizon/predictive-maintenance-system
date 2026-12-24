@@ -18,7 +18,6 @@ EXPOSE 8000
 
 # Set environment variables for production
 ENV PYTHONPATH=/app
-ENV JWT_SECRET_KEY=production_secret_key_change_me
 ENV FRONTEND_URL=http://localhost:5173
 
 # Run uvicorn
