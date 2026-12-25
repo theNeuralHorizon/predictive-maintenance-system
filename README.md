@@ -5,6 +5,22 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-Production-009688.svg)
 ![React](https://img.shields.io/badge/React-18-61DAFB.svg)
 
+## Who This Is For
+
+A maintenance planner with a list of machines and a limited number of inspection slots. Send one set of readings, get back a yes or no and a probability, and decide which machine to look at first.
+
+Measured on 2,000 held-out rows of the dataset, 68 of them failures, using the same code the API runs:
+
+| | Count | What it means on the floor |
+| :--- | :--- | :--- |
+| Failures caught | 55 of 68 | An inspection before the machine stops |
+| Failures missed | 13 of 68 | An unplanned stop |
+| False alarms | 38 of 1,932 healthy rows | An inspection that finds nothing |
+
+About 3 in 5 alerts are real failures. The dataset is synthetic, so these numbers will not carry over to a real factory without retraining on its own data.
+
+Reproduce them with `python -m ml.train` and `python -m ml.evaluate` from the project root.
+
 ## Project Overview
 
 The Predictive Maintenance System is an enterprise-grade web application designed to simulate Industry 4.0 standards. It provides real-time failure prediction and anomaly detection for industrial machinery. The system utilizes a decoupled microservices architecture, separating the machine learning inference engine (Backend) from the visualization dashboard (Frontend).
@@ -205,13 +221,12 @@ This endpoint accepts raw sensor telemetry and passes it through the pre-loaded 
     ```
 
 * **Response Schema:**
-    Returns the binary classification result and the anomaly detection score.
+    `prediction` is 1 for a likely failure and 0 otherwise.
     ```json
     {
-      "prediction": "No Failure",   // or "Failure"
-      "confidence": 0.98,           // Probability score from RandomForest
-      "is_anomaly": false,          // Boolean from IsolationForest
-      "anomaly_score": -0.45        // Raw decision function score
+      "anomaly": false,
+      "failure_probability": 0.0,
+      "prediction": 0
     }
     ```
 
@@ -266,9 +281,12 @@ Tests are written using `pytest`. They focus on:
 
 **Running Tests:**
 ```bash
-cd backend
-pytest
+pip install -r backend/requirements.txt pytest pytest-asyncio
+export JWT_SECRET_KEY=test_secret_key FRONTEND_URL=http://localhost:5173 PYTHONPATH=.
+pytest tests/ test_api.py
 ```
+
+`tests/test_served_model.py` sends held-out rows through the real prediction service, so a model that only works offline fails the build.
 
 
 ## Acknowledgments

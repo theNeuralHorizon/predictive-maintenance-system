@@ -76,14 +76,6 @@ class MLService:
             
             df = pd.DataFrame(input_dict)
             
-            # FEATURE ENGINEERING ADAPTATION (Simplified as before)
-            sensor_cols = ['Air temperature [K]', 'Process temperature [K]', 'Rotational speed [rpm]', 'Torque [Nm]']
-            
-            for col in sensor_cols:
-                df[f'{col}_rolling_mean'] = df[col]
-                df[f'{col}_rolling_std'] = 0.0
-                df[f'{col}_delta'] = 0.0
-                
             # Preprocessing (Scaling)
             try:
                 if hasattr(self.scaler, 'feature_names_in_'):

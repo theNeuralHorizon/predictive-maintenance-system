@@ -8,7 +8,9 @@ MODEL_PATH = os.path.join(ARTIFACTS_DIR, "failure_model.joblib")
 
 def train_failure_model(X: pd.DataFrame, y: pd.Series, save_path: str = None) -> RandomForestClassifier:
     """Trains a Random Forest classifier for failure prediction."""
-    model = RandomForestClassifier(class_weight="balanced", random_state=42)
+    # 5-fold cross-validation on the training rows (271 failures, 7,729 healthy):
+    # leaf size 1 catches 128 with 18 false alarms, leaf size 5 catches 202 with 124.
+    model = RandomForestClassifier(class_weight="balanced", min_samples_leaf=5, random_state=42)
     model.fit(X, y)
     
     if save_path:
