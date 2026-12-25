@@ -1,6 +1,5 @@
 import os
 from ml.data_loader import load_data
-from ml.feature_engineering import add_rolling_features
 from ml.preprocessing import preprocess_data
 from ml.anomaly_detection import train_anomaly_detector
 from ml.models import train_failure_model
@@ -23,11 +22,10 @@ def main():
     print("Loading data...")
     df = load_data()
     
-    print("Feature engineering...")
-    df_feat = add_rolling_features(df)
-    
+    # Train on the raw readings only: /predict receives one reading at a time, so
+    # rolling or delta features cannot be computed when the model is served.
     # ... split logic ...
-    train_df, test_df = train_test_split(df_feat, test_size=0.2, random_state=42, stratify=df_feat['Machine failure'])
+    train_df, test_df = train_test_split(df, test_size=0.2, random_state=42, stratify=df['Machine failure'])
     
     print("Preprocessing Train...")
     scaler_path = os.path.join(version_dir, "scaler.joblib")

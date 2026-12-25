@@ -5,28 +5,29 @@ import seaborn as sns
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import classification_report, confusion_matrix, roc_curve, auc, precision_recall_fscore_support
 from ml.data_loader import load_data
-from ml.feature_engineering import add_rolling_features
 from ml.preprocessing import preprocess_data
 from ml.models import load_failure_model
 
 # Ensure output directory exists
 REPORT_DIR = "reports"
+ARTIFACTS_DIR = os.path.join(os.path.dirname(__file__), "artifacts", os.getenv("MODEL_VERSION", "v1"))
 os.makedirs(REPORT_DIR, exist_ok=True)
 
 def evaluate_model():
     print("Loading data for evaluation...")
     df = load_data()
-    df_feat = add_rolling_features(df)
     
     # Re-create the split using same random state as training
-    _, test_df = train_test_split(df_feat, test_size=0.2, random_state=42, stratify=df_feat['Machine failure'])
+    _, test_df = train_test_split(df, test_size=0.2, random_state=42, stratify=df['Machine failure'])
     
     print("Preprocessing Test Data...")
     # is_training=False ensures we use the scaler saved during training
-    X_test, y_test, _ = preprocess_data(test_df, is_training=False)
+    X_test, y_test, _ = preprocess_data(
+        test_df, is_training=False, scaler_path=os.path.join(ARTIFACTS_DIR, "scaler.joblib")
+    )
     
     print("Loading Model...")
-    model = load_failure_model()
+    model = load_failure_model(os.path.join(ARTIFACTS_DIR, "failure_model.joblib"))
     
     # Predictions
     y_pred = model.predict(X_test)
@@ -34,6 +35,7 @@ def evaluate_model():
     
     # 1. Confusion Matrix Plot
     cm = confusion_matrix(y_test, y_pred)
+    tn, fp, fn, tp = cm.ravel()
     plt.figure(figsize=(6, 5))
     sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', cbar=False)
     plt.title('Confusion Matrix')
@@ -72,12 +74,11 @@ def evaluate_model():
 | **F1-Score** | {f1:.4f} |
 | **ROC-AUC** | {roc_auc:.4f} |
 
-## Business Justification: Why Recall Matters?
-In predictive maintenance, **Recall** is the most critical metric. 
-- **High Recall** means we catch most actual failures (True Positives). 
-- A **False Negative** (missing a failure) creates unplanned downtime, costing roughly $260k/hour in automotive manufacturing.
-- A **False Positive** (flagging a healthy machine) only costs a scheduled inspection (low cost).
-- Therefore, we prioritize a model that minimizes missed failures, even at the expense of slight over-alerting.
+## What The Numbers Mean
+Measured on {len(y_test):,} held-out rows, {tp + fn} of them failures:
+- **Caught:** {tp} failures. **Missed:** {fn}, each one an unplanned stop.
+- **False alarms:** {fp} of {tn + fp:,} healthy rows, each one an inspection that finds nothing.
+- The dataset is synthetic, so expect different numbers on real machines.
 
 ## Visualizations
 
