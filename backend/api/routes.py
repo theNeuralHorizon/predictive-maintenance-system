@@ -84,16 +84,16 @@ def predict_sequence(data: SequencePredictionRequest):
     """
     logger.info("Received sequence prediction request", extra={"user": "anonymous", "seq_length": len(data.sequence)})
     try:
-        # Convert List[MachineData] to 2D array
+        # Convert List[EngineData] to 2D array
         # MUST match the training feature order: engine_rpm, oil_pressure_psi, coolant_temp_c, vibration_level, engine_temp_c
         raw_data = []
         for d in data.sequence:
             raw_data.append([
-                d.engine_rpm or 0.0,
-                d.oil_pressure_psi or 0.0,
-                d.coolant_temp_c or 0.0,
-                d.vibration_level or 0.0,
-                d.engine_temp_c or 0.0
+                d.engine_rpm,
+                d.oil_pressure_psi,
+                d.coolant_temp_c,
+                d.vibration_level,
+                d.engine_temp_c
             ])
         
         raw_data = np.array(raw_data)

@@ -220,6 +220,8 @@ This endpoint accepts raw sensor telemetry and passes it through the pre-loaded 
     }
     ```
 
+    All five readings are required. If one is missing or `null`, the API answers `422` and names the reading instead of guessing a value. `/api/ingest` follows the same rule, and so does every step sent to `/api/predict/sequence`.
+
 * **Response Schema:**
     `prediction` is 1 for a likely failure and 0 otherwise.
     ```json

@@ -1,19 +1,17 @@
-from typing import List
+from typing import Annotated, List
 from pydantic import BaseModel, Field
+
+# Every reading is required. A missing one used to be scored anyway, so a dead
+# sensor could come back as a healthy machine.
+Reading = Annotated[float, Field(allow_inf_nan=False)]
 
 class MachineData(BaseModel):
     udi: int | None = Field(None, alias="UDI", description="Unique Identifier")
-    air_temperature: float | None = Field(None, alias="Air temperature [K]", description="Air temperature in Kelvin")
-    process_temperature: float | None = Field(None, alias="Process temperature [K]", description="Process temperature in Kelvin")
-    rotational_speed: float | None = Field(None, alias="Rotational speed [rpm]", description="Rotational speed in RPM")
-    torque: float | None = Field(None, alias="Torque [Nm]", description="Torque in Nm")
-    tool_wear: float | None = Field(None, alias="Tool wear [min]", description="Tool wear in minutes")
-
-    engine_rpm: float | None = Field(None, description="Engine RPM for Car model")
-    oil_pressure_psi: float | None = Field(None, description="Oil pressure for Car model")
-    coolant_temp_c: float | None = Field(None, description="Coolant temperature for Car model")
-    vibration_level: float | None = Field(None, description="Vibration level for Car model")
-    engine_temp_c: float | None = Field(None, description="Engine temperature for Car model")
+    air_temperature: Reading = Field(..., alias="Air temperature [K]", description="Air temperature in Kelvin")
+    process_temperature: Reading = Field(..., alias="Process temperature [K]", description="Process temperature in Kelvin")
+    rotational_speed: Reading = Field(..., alias="Rotational speed [rpm]", description="Rotational speed in RPM")
+    torque: Reading = Field(..., alias="Torque [Nm]", description="Torque in Nm")
+    tool_wear: Reading = Field(..., alias="Tool wear [min]", description="Tool wear in minutes")
 
     class Config:
         populate_by_name = True
@@ -27,6 +25,13 @@ class MachineData(BaseModel):
             }
         }
 
+class EngineData(BaseModel):
+    engine_rpm: Reading = Field(..., description="Engine RPM for Car model")
+    oil_pressure_psi: Reading = Field(..., description="Oil pressure for Car model")
+    coolant_temp_c: Reading = Field(..., description="Coolant temperature for Car model")
+    vibration_level: Reading = Field(..., description="Vibration level for Car model")
+    engine_temp_c: Reading = Field(..., description="Engine temperature for Car model")
+
 class SequencePredictionRequest(BaseModel):
-    sequence: List[MachineData] = Field(..., description="List of sequential machine data points for RNN inference")
+    sequence: List[EngineData] = Field(..., min_length=1, description="List of sequential machine data points for RNN inference")
 
