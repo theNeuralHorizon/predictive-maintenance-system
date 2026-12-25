@@ -204,14 +204,14 @@ This endpoint accepts raw sensor telemetry and passes it through the pre-loaded 
     }
     ```
 
+    All five readings are required. If one is missing or `null`, the API answers `422` and names the reading instead of guessing a value. `/api/ingest` follows the same rule, and so does every step sent to `/api/predict/sequence`.
+
 * **Response Schema:**
-    Returns the binary classification result and the anomaly detection score.
     ```json
     {
-      "prediction": "No Failure",   // or "Failure"
-      "confidence": 0.98,           // Probability score from RandomForest
-      "is_anomaly": false,          // Boolean from IsolationForest
-      "anomaly_score": -0.45        // Raw decision function score
+      "anomaly": false,             // Isolation Forest result
+      "failure_probability": 0.02,  // Random Forest probability, 0 to 1
+      "prediction": 0               // 1 means a failure is predicted
     }
     ```
 
