@@ -290,6 +290,14 @@ pytest tests/ test_api.py
 
 `tests/test_served_model.py` sends held-out rows through the real prediction service, so a model that only works offline fails the build.
 
+### Frontend Tests
+```bash
+cd frontend
+npm install
+npm test
+```
+These cover the engine simulator page: it shows only what the prediction service returned, and says so when the service cannot be reached.
+
 
 ## Acknowledgments
 
