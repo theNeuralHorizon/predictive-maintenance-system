@@ -4,7 +4,10 @@
  */
 
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api';
+let API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api';
+if (window.location.hostname !== 'localhost' && API_BASE.startsWith('http://')) {
+    API_BASE = API_BASE.replace('http://', 'https://');
+}
 
 /**
  * Validates request data before sending
@@ -20,6 +23,34 @@ const validateInput = (data) => {
         if (key !== 'udi' && isNaN(Number(data[key]))) {
             throw new Error(`Field ${key} must be a number`);
         }
+    }
+};
+
+// A request that never ends would leave the dashboard waiting without saying why.
+const TIMEOUT_MS = 60000;
+
+const request = async (path, options = {}) => {
+    try {
+        const response = await fetch(`${API_BASE}${path}`, {
+            ...options,
+            signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+
+        if (!response.ok) {
+            let errorMsg = `Request failed (Status: ${response.status})`;
+            try {
+                const errorData = await response.json();
+                if (errorData.detail) errorMsg = errorData.detail;
+            } catch { /* ignore JSON parse error */ }
+            const error = new Error(errorMsg);
+            error.status = response.status;
+            throw error;
+        }
+
+        return await response.json();
+    } catch (error) {
+        console.error("API Error:", error);
+        throw error;
     }
 };
 
@@ -41,33 +72,19 @@ export const predictFailure = async (sensorData) => {
         tool_wear: Number(sensorData.tool_wear)
     };
 
-    try {
-        const token = localStorage.getItem('token');
-        const headers = {
-            'Content-Type': 'application/json',
-        };
-        if (token) {
-            headers['Authorization'] = `Bearer ${token}`;
-        }
-
-        const response = await fetch(`${API_BASE}/predict`, {
-            method: 'POST',
-            headers: headers,
-            body: JSON.stringify(payload),
-        });
-
-        if (!response.ok) {
-            let errorMsg = `Request failed (Status: ${response.status})`;
-            try {
-                const errorData = await response.json();
-                if (errorData.detail) errorMsg = errorData.detail;
-            } catch { /* ignore JSON parse error */ }
-            throw new Error(errorMsg);
-        }
-
-        return await response.json();
-    } catch (error) {
-        console.error("API Error:", error);
-        throw error;
+    const token = localStorage.getItem('token');
+    const headers = {
+        'Content-Type': 'application/json',
+    };
+    if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
     }
+
+    return request('/predict', { method: 'POST', headers, body: JSON.stringify(payload) });
 };
+
+/** How much each reading counts in the served model, largest first. */
+export const getFeatureImportance = () => request('/explain');
+
+/** Recent readings compared with the training data. Needs 50 readings. */
+export const getDriftReport = () => request('/drift');

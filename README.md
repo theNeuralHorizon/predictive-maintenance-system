@@ -21,6 +21,14 @@ About 3 in 5 alerts are real failures. The dataset is synthetic, so these number
 
 Reproduce them with `python -m ml.train` and `python -m ml.evaluate` from the project root.
 
+## The Dashboard
+
+![Dashboard showing a predicted failure on a simulated machine, with the reason](docs/dashboard.png)
+
+The three machines are simulated in the browser. Every prediction, model weight and drift value comes from the API. Open the settings and choose **Inject Fault** to overload a machine and see how the model answers. When no answer comes back, the page says so.
+
+On 1,800 simulated readings, the model flagged 890 of 900 injected faults and none of the 900 normal ones. These readings are easier than the held-out rows above, so use the table to judge accuracy.
+
 ## Project Overview
 
 The Predictive Maintenance System is an enterprise-grade web application designed to simulate Industry 4.0 standards. It provides real-time failure prediction and anomaly detection for industrial machinery. The system utilizes a decoupled microservices architecture, separating the machine learning inference engine (Backend) from the visualization dashboard (Frontend).
@@ -296,7 +304,7 @@ cd frontend
 npm install
 npm test
 ```
-These cover the engine simulator page: it shows only what the prediction service returned, and says so when the service cannot be reached.
+These cover the dashboard and the engine simulator: they show only what the prediction service returned, and say so when it cannot be reached.
 
 
 ## Acknowledgments
