@@ -24,15 +24,11 @@ import {
     Database,
     ChevronRight,
     BrainCircuit,
-    Loader2,
-    Sparkles,
-    FileText,
-    LogOut,
-    User,
-    Github,
-    Chrome
+    LogOut
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { getDriftReport, getFeatureImportance, predictFailure } from '../services/api';
+import { explain, nextReading, powerInWatts } from '../services/machines';
 import {
     LineChart,
     Line,
@@ -49,11 +45,9 @@ import {
 } from 'recharts';
 
 /**
- * STEELPULSE - REAL-TIME INFERENCE ENGINE v3.3
- * POWERED BY GEMINI 2.5 FLASH
+ * SteelPulse dashboard. The machines are simulated in services/machines.js.
+ * Every prediction, weight and drift value comes from the API.
  */
-
-// API Key injected by environment (Removed unused apiKey variable)
 
 const Dashboard = () => {
     // --- STATE ---
@@ -61,20 +55,17 @@ const Dashboard = () => {
     const [activeTab, setActiveTab] = useState('overview');
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
     const [isInfoOpen, setIsInfoOpen] = useState(false);
-    const [isLoginOpen, setIsLoginOpen] = useState(false);
     const { user, logout } = useAuth();
     const [selectedMachine, setSelectedMachine] = useState("M14860");
     const [toasts, setToasts] = useState([]);
-    const [lastRepairTimestamp, setLastRepairTimestamp] = useState(0);
-
-    // Insight State
-    const [aiInsight, setAiInsight] = useState("System initializing... Waiting for telemetry stream.");
-    const [isInsightLoading, setIsInsightLoading] = useState(false);
-    const lastAnalyzedStatus = useRef(null); // To debounce API calls
+    const [apiError, setApiError] = useState(null);
+    const [featureImportance, setFeatureImportance] = useState([]);
+    const [drift, setDrift] = useState(null);
+    const toolChanged = useRef(false);
+    const readingCount = useRef(0);
 
     // --- CONFIG ---
     const [config, setConfig] = useState({
-        modelVersion: 'v2.1 (Prod)',
         pollInterval: 2000,
         healthThreshold: 30,
         driftThreshold: 0.05,
@@ -84,120 +75,99 @@ const Dashboard = () => {
 
     // --- HELPERS ---
     const addToast = (message, type = 'info') => {
-        const id = Date.now();
+        const id = crypto.randomUUID();
         setToasts(prev => [...prev, { id, message, type }]);
         setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), 4000);
     };
 
-    const handleRepair = () => {
-        setLastRepairTimestamp(Date.now());
+    const handleToolChange = () => {
+        toolChanged.current = true;
         setConfig(p => ({ ...p, forceFailure: false }));
-        addToast(`Maintenance ticket created for ${selectedMachine}. Tool replaced.`, 'success');
-        setAiInsight("Maintenance verified. System baseline restored. Monitoring for new patterns.");
+        addToast(`Simulated a tool change on ${selectedMachine}.`, 'success');
     };
 
-    // --- SIMULATION LOOP ---
-    useEffect(() => {
+    const handleMachineChange = (machine) => {
+        setSelectedMachine(machine);
         setHistory([]);
-        setAiInsight("Connecting to new machine telemetry stream...");
-        lastAnalyzedStatus.current = null; // Reset analysis trigger
-    }, [selectedMachine]);
+    };
+
+    // --- PREDICTION LOOP ---
+    const latestReading = history[history.length - 1]?.sensor_data;
+    const latestReadingRef = useRef(latestReading);
+    useEffect(() => {
+        latestReadingRef.current = latestReading;
+    }, [latestReading]);
 
     useEffect(() => {
-        const generateNewPacket = (prevHistory) => {
-            if (config.isPaused) return null;
+        if (config.isPaused) return;
+        let stopped = false;
+        let timer;
 
-            const time = new Date().toLocaleTimeString();
-            const lastPacket = prevHistory[prevHistory.length - 1];
+        // The next reading waits for the last answer, so a slow service never
+        // builds up a queue and answers cannot arrive out of order.
+        const step = async () => {
+            const previous = latestReadingRef.current;
+            const start = toolChanged.current && previous ? { ...previous, tool_wear: 0 } : previous;
+            toolChanged.current = false;
+            const reading = nextReading(start, { machine: selectedMachine, fault: config.forceFailure });
 
-            let wear = 0;
-            if (lastRepairTimestamp > 0 && (!lastPacket || Date.now() - lastRepairTimestamp < 2000)) {
-                wear = 0;
-            } else {
-                wear = lastPacket ? lastPacket.sensor_data.tool_wear + (config.forceFailure ? 5 : 0.8) : (Math.random() * 50);
+            let result = null;
+            let failure = null;
+            try {
+                result = await predictFailure({
+                    udi: ++readingCount.current,
+                    air_temperature: reading.air_temp,
+                    process_temperature: reading.process_temp,
+                    rotational_speed: reading.rpm,
+                    torque: reading.torque,
+                    tool_wear: reading.tool_wear
+                });
+            } catch (error) {
+                failure = error.status === 401
+                    ? 'Your sign-in has expired. Log out and sign in again to get predictions.'
+                    : 'The prediction service did not return a result. Trying again.';
             }
+            if (stopped) return;
 
-            const anomalyMultiplier = config.forceFailure ? 1.5 : 1.0;
-            const machineOffset = selectedMachine === "H29420" ? 5 : (selectedMachine === "L47180" ? -5 : 0);
-
-            const airTemp = (297 + machineOffset + (Math.sin(Date.now() / 10000) * 2) + Math.random());
-            const processTemp = (airTemp + 10 + (Math.random() * 1.5)) * (config.forceFailure ? 1.05 : 1.0);
-
-            const rpm = 1400 + (Math.random() * 200) - (Math.random() * 50);
-            const torque = ((60000 * (4 + Math.random())) / (2 * Math.PI * rpm)) * anomalyMultiplier;
-
-            const hdf = (processTemp - airTemp < 8.6) && (rpm < 1380);
-            const pwf = (torque * (rpm * (2 * Math.PI / 60))) < 3500 || (torque * (rpm * (2 * Math.PI / 60))) > 9000;
-            const osf = (torque * wear) > 12000;
-            const twf = wear > 220;
-
-            const machineFailure = config.forceFailure || hdf || pwf || osf || twf || (Math.random() > 0.995);
-
-            const isDrifting = config.forceFailure || (Math.random() > 0.98);
-
-            return {
-                timestamp: time,
-                sensor_data: {
-                    UDI: Math.floor(Math.random() * 10000),
-                    product_id: selectedMachine,
-                    type: selectedMachine.charAt(0),
-                    air_temp: parseFloat(airTemp.toFixed(2)),
-                    process_temp: parseFloat(processTemp.toFixed(2)),
-                    rpm: Math.floor(rpm),
-                    torque: parseFloat(torque.toFixed(2)),
-                    tool_wear: parseFloat(wear.toFixed(1))
-                },
-                model_outputs: {
-                    failure_probability: machineFailure ? 0.98 : (wear / 350) + (Math.random() * 0.05),
-                    is_anomaly: machineFailure ? -1 : (Math.random() > 0.96 ? -1 : 1),
-                    anomaly_score: machineFailure ? -0.85 : (Math.random() * 0.4) - 0.2,
-                    active_failure_modes: { hdf, pwf, osf, twf },
-                    feature_importance: [
-                        { name: 'Torque [Nm]', value: osf ? 0.6 : 0.32 },
-                        { name: 'Tool wear [min]', value: twf ? 0.7 : 0.28 },
-                        { name: 'Rotational speed [rpm]', value: 0.18 },
-                        { name: 'Process Temp [K]', value: hdf ? 0.5 : 0.12 },
-                        { name: 'Air Temp [K]', value: 0.10 },
-                    ],
-                    drift_p_values: {
-                        "Air temperature [K]": 0.45 + (Math.random() * 0.1),
-                        "Process temperature [K]": 0.38 + (Math.random() * 0.1),
-                        "Rotational speed [rpm]": isDrifting ? 0.01 : 0.25,
-                        "Torque [Nm]": 0.22,
-                        "Tool wear [min]": 0.91
-                    }
-                }
-            };
+            setApiError(failure);
+            setHistory(prev => [...prev.slice(-24), {
+                timestamp: new Date().toLocaleTimeString(),
+                sensor_data: reading,
+                result
+            }]);
+            if (result?.anomaly) addToast('Isolation Forest flagged this reading as unusual', 'error');
+            // An empty or tiny poll rate must not flood the service.
+            timer = setTimeout(step, Math.max(250, config.pollInterval || 2000));
         };
 
-        const updateLoop = () => {
-            setHistory(prev => {
-                const nextPacket = generateNewPacket(prev);
-                if (!nextPacket) return prev;
-
-                if (nextPacket.model_outputs.is_anomaly === -1 && Math.random() > 0.7) {
-                    addToast("Isolation Forest detected spectral anomaly", "error");
-                }
-                if (nextPacket.model_outputs.drift_p_values["Rotational speed [rpm]"] < config.driftThreshold && Math.random() > 0.8) {
-                    addToast("Drift detected in RPM distribution (p < 0.05)", "warning");
-                }
-
-                return [...prev.slice(-24), nextPacket];
-            });
+        step();
+        return () => {
+            stopped = true;
+            clearTimeout(timer);
         };
+    }, [config.pollInterval, config.isPaused, config.forceFailure, selectedMachine]);
 
-        const interval = setInterval(updateLoop, config.pollInterval);
-        if (!config.isPaused) updateLoop();
-        return () => clearInterval(interval);
-    }, [config.pollInterval, config.isPaused, config.forceFailure, config.driftThreshold, selectedMachine, lastRepairTimestamp]);
+    const isConnected = history.length > 0 && !apiError;
+    useEffect(() => {
+        if (!isConnected) return;
+        getFeatureImportance().then(setFeatureImportance).catch(() => setFeatureImportance([]));
+    }, [isConnected]);
+
+    const loadDrift = () => getDriftReport().then(setDrift).catch(() => setDrift(null));
+
+    const openTab = (tab) => {
+        setActiveTab(tab);
+        if (tab === 'drift') loadDrift();
+    };
 
     // --- DERIVED STATE ---
     const currentJson = useMemo(() => history[history.length - 1], [history]);
 
     const anomalyStats = useMemo(() => {
         if (history.length === 0) return { freq: 0, last: 'N/A' };
-        const recent = history.slice(-20);
-        const flagged = recent.filter(h => h.model_outputs.is_anomaly === -1);
+        const recent = history.filter(h => h.result).slice(-20);
+        if (recent.length === 0) return { freq: 0, last: 'N/A' };
+        const flagged = recent.filter(h => h.result.anomaly);
         const lastAnomaly = flagged.length > 0 ? flagged[flagged.length - 1].timestamp : 'None';
         return {
             freq: (flagged.length / recent.length) * 100,
@@ -207,88 +177,25 @@ const Dashboard = () => {
 
     const currentStatus = useMemo(() => {
         if (!currentJson) return null;
-        const { failure_probability } = currentJson.model_outputs;
-        const health = Math.max(0, (1 - failure_probability) * 100);
+        if (!currentJson.result) return { label: 'NO RESULT', color: 'text-amber-500', bg: 'bg-amber-500/10', border: 'border-amber-500/30', isBad: false };
+        const { failure_probability, prediction } = currentJson.result;
+        const health = (1 - failure_probability) * 100;
 
-        if (health < config.healthThreshold) return { label: 'CRITICAL', color: 'text-rose-500', bg: 'bg-rose-500/10', border: 'border-rose-500/30', isBad: true };
+        if (prediction === 1 || health < config.healthThreshold) return { label: 'CRITICAL', color: 'text-rose-500', bg: 'bg-rose-500/10', border: 'border-rose-500/30', isBad: true };
         if (health < 70) return { label: 'WARNING', color: 'text-amber-500', bg: 'bg-amber-500/10', border: 'border-amber-500/30', isBad: true };
         return { label: 'OPTIMAL', color: 'text-emerald-500', bg: 'bg-emerald-500/10', border: 'border-emerald-500/30', isBad: false };
     }, [currentJson, config.healthThreshold]);
 
-    // --- GEMINI INSIGHT ENGINE (MOCKED) ---
-    const generateAiInsight = async (force = false) => {
-        if (!currentJson || isInsightLoading) return;
-
-        // Require Auth
-        if (!user) {
-            if (force) {
-                addToast("Authentication required for AI Insights", "error");
-                setIsLoginOpen(true);
-            }
-            return;
-        }
-
-        // Auto-trigger logic: Only if status changed or forced
-        if (!force && currentStatus.label === lastAnalyzedStatus.current) return;
-
-        setIsInsightLoading(true);
-        lastAnalyzedStatus.current = currentStatus.label;
-
-        // "Random ass hardcoded" scenarios
-        const scenarios = {
-            OPTIMAL: [
-                "System nominal. Harmonic resonance within sub-micron tolerances. Recommend increasing feed rate by 4% to optimize throughput.",
-                "Thermal efficacy at 98.2%. Spindle bearing signature shows negligible deviation. No maintenance required.",
-                "Kinetic energy distribution is uniform. Tool wear propagation is linear and predictable. Proceed with standard operation.",
-                "Vibration analysis indicates perfect shaft alignment. Hydraulic pressure stable. Efficient power consumption metrics observed.",
-                "Micro-vibrations detected but within Green Zone tolerances. Lubrication viscosity optimal. Continuing surveillance."
-            ],
-            WARNING: [
-                "Detected micro-fissure signatures in acoustic emission spectrum. Torque load spiking intermittently. Investigate spindle runout immediately.",
-                "Thermal runway potential accumulating in quadrant 3. Coolant flow rate may be insufficient for current RPM. Reduce load.",
-                "Non-linear tool wear progression observed. Chip load variance exceeding 12%. Possible material inconsistency or dull cutter.",
-                "Harmonic oscillation in Z-axis implies loosened gib strips. Recalibration of servo parameters recommended to prevent backlash.",
-                "Minor voltage fluctuations correlative with torque spikes. Check VFD capacitor banks for degradation. Pre-emptive inspection advised."
-            ],
-            CRITICAL: [
-                "CATASTRROPIC FAILURE IMMINENT. Bearing cage disintegration detected via spectral noise. EMERGENCY STOP RECOMMENDED.",
-                "Thermal threshold breached. Spindle seizure probability > 85%. Coolant delivery failure suspected. HALT ALL OPERATIONS.",
-                "Severe plastic deformation of cutting interface. Torque overload protection active. Tool breakage likely within 30 seconds.",
-                "Major impedance mismatch in axis drive. Servo tracking error exceeds safe limits. Risk of collision with workpiece.",
-                "Structural integrity compromise detected in tool holder. Vibration magnitude exceeding ISO 2372 Class IV limits. UNSAFE."
-            ]
-        };
-
-        const getMessage = () => {
-            const pool = scenarios[currentStatus.label] || scenarios['OPTIMAL'];
-            return pool[Math.floor(Math.random() * pool.length)];
-        };
-
-        // Simulate network delay for realism
-        setTimeout(() => {
-            setAiInsight(getMessage());
-            setIsInsightLoading(false);
-        }, 1500 + Math.random() * 1000);
-    };
-
-    // Trigger AI on status change
-    useEffect(() => {
-        if (currentStatus) {
-            generateAiInsight();
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [currentStatus?.label]);
-
     // --- EXPORT ---
     const handleExport = () => {
         if (history.length === 0) return;
-        const headers = ["Timestamp", "UDI", "Product ID", "Air Temp", "Process Temp", "RPM", "Torque", "Tool Wear", "Failure Prob", "Anomaly Score", "Is Anomaly"];
+        const headers = ["Timestamp", "Machine (simulated)", "Air Temp", "Process Temp", "RPM", "Torque", "Tool Wear", "Failure Prob", "Failure Predicted", "Anomaly"];
         const csvContent = [
             headers.join(","),
             ...history.map(h => [
-                h.timestamp, h.sensor_data.UDI, h.sensor_data.product_id, h.sensor_data.air_temp, h.sensor_data.process_temp,
-                h.sensor_data.rpm, h.sensor_data.torque, h.sensor_data.tool_wear, h.model_outputs.failure_probability.toFixed(4),
-                h.model_outputs.anomaly_score.toFixed(4), h.model_outputs.is_anomaly
+                h.timestamp, h.sensor_data.product_id, h.sensor_data.air_temp, h.sensor_data.process_temp,
+                h.sensor_data.rpm, h.sensor_data.torque, h.sensor_data.tool_wear, h.result?.failure_probability.toFixed(4) ?? '',
+                h.result?.prediction ?? '', h.result?.anomaly ?? ''
             ].join(","))
         ].join("\n");
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -302,7 +209,7 @@ const Dashboard = () => {
         return (
             <div className="min-h-screen bg-[#060608] flex items-center justify-center">
                 <div className="text-blue-500 flex items-center gap-3 font-bold animate-pulse text-xs tracking-[0.3em]">
-                    <Activity className="animate-spin" /> INITIALIZING STEELPULSE CORE...
+                    <Activity className="animate-spin" /> WAITING FOR THE PREDICTION SERVICE...
                 </div>
             </div>
         );
@@ -338,16 +245,8 @@ const Dashboard = () => {
                         </div>
                         <div className="p-8 space-y-8">
                             <div className="space-y-4">
-                                <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">Model Governance</p>
-                                <div className="grid grid-cols-2 gap-4">
-                                    <div>
-                                        <label className="text-xs font-bold text-slate-400 mb-2 block">Active Artifact</label>
-                                        <select value={config.modelVersion} onChange={(e) => setConfig(p => ({ ...p, modelVersion: e.target.value }))} className="w-full bg-black/20 border border-white/10 rounded-xl px-4 py-2 text-sm text-white font-mono outline-none">
-                                            <option>v2.1 (Prod)</option>
-                                            <option>v2.2 (Staging)</option>
-                                            <option>v1.0 (Legacy)</option>
-                                        </select>
-                                    </div>
+                                <p className="text-[10px] font-black uppercase tracking-widest text-slate-500">Readings</p>
+                                <div>
                                     <div>
                                         <label className="text-xs font-bold text-slate-400 mb-2 block">Poll Rate (ms)</label>
                                         <input type="number" value={config.pollInterval} onChange={(e) => setConfig(p => ({ ...p, pollInterval: parseInt(e.target.value) }))} className="w-full bg-black/20 border border-white/10 rounded-xl px-4 py-2 text-sm text-white font-mono outline-none" />
@@ -407,59 +306,38 @@ const Dashboard = () => {
                             <div className="p-5 rounded-2xl bg-white/5 border border-white/10">
                                 <h3 className="text-sm font-bold text-white mb-2 flex items-center gap-2"><Cpu className="w-4 h-4 text-blue-400" /> Failure Classification</h3>
                                 <p className="text-xs text-slate-400 leading-relaxed">
-                                    **Model:** Random Forest Classifier (Sklearn)<br />
-                                    **Training:** Balanced Class Weights<br />
-                                    **Input:** Rolling window statistics (Mean, Std) + Deltas<br />
-                                    **Output:** Probability of failure (0-1)
+                                    Model: Random Forest Classifier (Sklearn)<br />
+                                    Training: Balanced Class Weights<br />
+                                    Input: One set of five sensor readings<br />
+                                    Output: Probability of failure (0-1)
                                 </p>
                             </div>
                             <div className="p-5 rounded-2xl bg-white/5 border border-white/10">
                                 <h3 className="text-sm font-bold text-white mb-2 flex items-center gap-2"><ShieldCheck className="w-4 h-4 text-amber-400" /> Anomaly Detection</h3>
                                 <p className="text-xs text-slate-400 leading-relaxed">
-                                    **Model:** Isolation Forest<br />
-                                    **Strategy:** Unsupervised Outlier Detection<br />
-                                    **Contamination:** 5% (Configurable)<br />
-                                    **Output:** -1 (Anomaly) / 1 (Normal)
+                                    Model: Isolation Forest<br />
+                                    Strategy: Unsupervised Outlier Detection<br />
+                                    Contamination: 5%<br />
+                                    Output: Unusual or normal
                                 </p>
                             </div>
                             <div className="p-5 rounded-2xl bg-white/5 border border-white/10">
                                 <h3 className="text-sm font-bold text-white mb-2 flex items-center gap-2"><Activity className="w-4 h-4 text-emerald-400" /> Drift Detection</h3>
                                 <p className="text-xs text-slate-400 leading-relaxed">
-                                    **Method:** Kolmogorov-Smirnov (KS) Test<br />
-                                    **Reference:** Training set baseline (first 1000 rows)<br />
-                                    **Trigger:** P-Value &lt; 0.05 implies distribution shift
+                                    Method: Kolmogorov-Smirnov (KS) Test<br />
+                                    Reference: Training set baseline (1,000 rows)<br />
+                                    Trigger: P-Value &lt; 0.05 implies distribution shift
                                 </p>
                             </div>
                             <div className="p-5 rounded-2xl bg-white/5 border border-white/10">
                                 <h3 className="text-sm font-bold text-white mb-2 flex items-center gap-2"><Database className="w-4 h-4 text-purple-400" /> Data Schema</h3>
                                 <p className="text-xs text-slate-400 leading-relaxed">
-                                    **Source:** AI4I 2020 Predictive Maintenance Dataset<br />
-                                    **Sensors:** Air Temp, Process Temp, RPM, Torque<br />
-                                    **Target:** Machine Failure (Binary)
+                                    Source: AI4I 2020 Predictive Maintenance Dataset<br />
+                                    Sensors: Air Temp, Process Temp, RPM, Torque, Tool Wear<br />
+                                    Readings on this page: Simulated in your browser<br />
+                                    Target: Machine Failure (Binary)
                                 </p>
                             </div>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* --- LOGIN MODAL --- */}
-            {isLoginOpen && !user && (
-                <div className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-                    <div className="bg-[#0d0d0f] border border-white/10 w-full max-w-md rounded-3xl shadow-2xl p-8 animate-in fade-in zoom-in duration-200 relative">
-                        <button onClick={() => setIsLoginOpen(false)} className="absolute top-4 right-4 p-2 hover:bg-white/5 rounded-full"><X className="w-5 h-5 text-slate-400" /></button>
-                        <div className="text-center mb-8">
-                            <div className="w-16 h-16 bg-white mx-auto flex items-center justify-center rounded-2xl shadow-[0_0_30px_rgba(255,255,255,0.15)] mb-4">
-                                <Activity className="text-black w-8 h-8 stroke-[2.5px]" />
-                            </div>
-                            <h2 className="text-2xl font-black text-white uppercase italic tracking-tighter">Authenticate</h2>
-                            <p className="text-xs text-slate-500 font-bold uppercase tracking-widest mt-2">Access Secure Control Plane</p>
-                        </div>
-
-                        <div className="space-y-3">
-                            <a href={`${import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api'}/auth/login/github`} className="w-full py-4 bg-[#24292e] text-white hover:bg-[#2f363d] border border-white/10 rounded-xl text-sm font-black uppercase tracking-widest transition-all flex items-center justify-center gap-3">
-                                <Github className="w-5 h-5" /> Sign in with GitHub
-                            </a>
                         </div>
                     </div>
                 </div>
@@ -475,9 +353,9 @@ const Dashboard = () => {
                         <div>
                             <h1 className="text-xl font-black tracking-tighter text-white uppercase italic">SteelPulse</h1>
                             <div className="flex items-center gap-2">
-                                <span className={`w-2 h-2 rounded-full ${config.isPaused ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'}`} />
+                                <span className={`w-2 h-2 rounded-full ${config.isPaused || apiError ? 'bg-amber-500' : 'bg-emerald-500 animate-pulse'}`} />
                                 <span className="text-[10px] font-bold text-slate-500 uppercase tracking-[0.2em]">
-                                    {config.isPaused ? "Inference Paused" : "Live Inference Active"}
+                                    {config.isPaused ? "Paused" : apiError ? "No predictions" : "Simulated machines, real model"}
                                 </span>
                             </div>
                         </div>
@@ -487,12 +365,11 @@ const Dashboard = () => {
                         <div className="bg-white/5 border border-white/10 rounded-xl px-4 py-2 flex items-center gap-3">
                             <Terminal className="w-4 h-4 text-blue-400" />
                             <span className="text-xs font-mono text-blue-400 font-bold tracking-widest">{currentJson.timestamp}</span>
-                            <span className="text-[10px] text-slate-600 border-l border-white/10 pl-3 ml-1">{config.modelVersion}</span>
                         </div>
 
                         <div className="hidden md:flex items-center bg-white/5 border border-white/10 rounded-xl px-2">
                             <Factory className="w-4 h-4 text-slate-400 ml-2" />
-                            <select value={selectedMachine} onChange={(e) => setSelectedMachine(e.target.value)} className="bg-transparent text-xs font-bold text-white uppercase tracking-wider py-2.5 pl-2 pr-4 outline-none cursor-pointer">
+                            <select value={selectedMachine} onChange={(e) => handleMachineChange(e.target.value)} className="bg-transparent text-xs font-bold text-white uppercase tracking-wider py-2.5 pl-2 pr-4 outline-none cursor-pointer">
                                 <option value="M14860" className="bg-[#0d0d0f]">Machine M14860</option>
                                 <option value="L47180" className="bg-[#0d0d0f]">Machine L47180</option>
                                 <option value="H29420" className="bg-[#0d0d0f]">Machine H29420</option>
@@ -530,42 +407,24 @@ const Dashboard = () => {
             </header>
 
             <main className="max-w-[1600px] mx-auto p-8 space-y-8">
+                {apiError && (
+                    <div role="alert" className="w-full py-3 px-6 bg-amber-500/10 border border-amber-500/20 rounded-2xl text-center">
+                        <p className="text-sm font-bold text-amber-400"><AlertTriangle className="w-4 h-4 inline-block mb-0.5 mr-2" />{apiError}</p>
+                    </div>
+                )}
+
                 {config.forceFailure && (
                     <div className="w-full py-2 bg-rose-500/10 border border-rose-500/20 rounded-2xl text-center">
                         <p className="text-xs font-black text-rose-500 uppercase tracking-[0.3em] animate-pulse"><AlertTriangle className="w-3 h-3 inline-block mb-0.5 mr-2" /> Manual Failure Injection Active</p>
                     </div>
                 )}
 
-                {/* --- INSIGHT ENGINE (Moved to Top) --- */}
-                <div className="w-full p-8 rounded-[2.5rem] border border-white/5 bg-[#0d0d0f] relative overflow-hidden flex flex-col group">
-                    <div className="flex justify-between items-start mb-6 relative z-10">
-                        <span className="text-[10px] font-black uppercase tracking-widest text-slate-500 font-bold flex items-center gap-2">
-                            <BrainCircuit className="w-3 h-3 text-indigo-400" /> Insight Engine
-                        </span>
-                        <button
-                            onClick={() => generateAiInsight(true)}
-                            disabled={isInsightLoading}
-                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
-                        >
-                            {isInsightLoading ? <Loader2 className="w-4 h-4 animate-spin text-indigo-400" /> : <RefreshCcw className="w-4 h-4" />}
-                        </button>
-                    </div>
-                    <div className="flex-1 flex flex-col justify-center relative z-10">
-                        {isInsightLoading ? (
-                            <div className="space-y-3 animate-pulse">
-                                <div className="h-2 bg-white/10 rounded w-3/4"></div>
-                                <div className="h-2 bg-white/10 rounded w-1/2"></div>
-                            </div>
-                        ) : (
-                            <div className="space-y-3">
-                                <p className="text-sm leading-relaxed font-medium text-slate-300">
-                                    <Sparkles className="w-3 h-3 text-indigo-400 inline mr-2" />
-                                    {aiInsight}
-                                </p>
-                            </div>
-                        )}
-                    </div>
-                    <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-500/5 blur-[80px] rounded-full pointer-events-none" />
+                {/* --- EXPLANATION --- */}
+                <div className="w-full p-8 rounded-[2.5rem] border border-white/5 bg-[#0d0d0f]">
+                    <span className="text-[10px] font-black uppercase tracking-widest text-slate-500 flex items-center gap-2 mb-6">
+                        <BrainCircuit className="w-3 h-3 text-indigo-400" /> What this reading means
+                    </span>
+                    <p className="text-sm leading-relaxed font-medium text-slate-300">{explain(currentJson)}</p>
                 </div>
 
                 {/* --- METRICS GRID --- */}
@@ -578,7 +437,7 @@ const Dashboard = () => {
                         </div>
                         <div className="flex items-baseline gap-2">
                             <span className={`text-6xl font-black tracking-tighter ${currentStatus.color}`}>
-                                {((1 - currentJson.model_outputs.failure_probability) * 100).toFixed(0)}%
+                                {currentJson.result ? `${((1 - currentJson.result.failure_probability) * 100).toFixed(0)}%` : '--'}
                             </span>
                             <span className={`text-xs font-black ${currentStatus.color}`}>{currentStatus.label}</span>
                         </div>
@@ -586,16 +445,16 @@ const Dashboard = () => {
                         {/* --- REPAIR ACTION BUTTON --- */}
                         {currentStatus.isBad && (
                             <button
-                                onClick={handleRepair}
+                                onClick={handleToolChange}
                                 className="mt-6 w-full py-3 bg-white text-black rounded-xl text-xs font-black uppercase tracking-widest hover:bg-slate-200 transition-all flex items-center justify-center gap-2 animate-in fade-in slide-in-from-bottom-2 shadow-lg"
                             >
-                                <Wrench className="w-4 h-4" /> Schedule Maintenance
+                                <Wrench className="w-4 h-4" /> Simulate Tool Change
                             </button>
                         )}
 
-                        {!currentStatus.isBad && (
+                        {currentStatus.label === 'OPTIMAL' && (
                             <div className="mt-6 flex flex-wrap gap-2">
-                                <span className="px-2 py-1 rounded-md bg-emerald-500/20 text-emerald-400 text-[9px] font-black uppercase tracking-tighter">System Nominal</span>
+                                <span className="px-2 py-1 rounded-md bg-emerald-500/20 text-emerald-400 text-[9px] font-black uppercase tracking-tighter">No failure predicted</span>
                             </div>
                         )}
                     </div>
@@ -605,17 +464,15 @@ const Dashboard = () => {
                         <div className="relative z-10">
                             <div className="flex justify-between items-start mb-6">
                                 <span className="text-[10px] font-black uppercase tracking-widest text-slate-500 font-bold">Anomaly Engine</span>
-                                <Zap className={currentJson.model_outputs.is_anomaly === -1 ? "text-amber-400 fill-amber-400" : "text-slate-700"} />
+                                <Zap className={currentJson.result?.anomaly ? "text-amber-400 fill-amber-400" : "text-slate-700"} />
                             </div>
-                            {currentJson.model_outputs.is_anomaly === -1 ? (
+                            {currentJson.result?.anomaly ? (
                                 <div className="space-y-1">
                                     <p className="text-2xl font-black text-amber-400 uppercase tracking-tight italic leading-none">Outlier Flagged</p>
-                                    <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest">Score: {currentJson.model_outputs.anomaly_score.toFixed(3)}</p>
                                 </div>
                             ) : (
                                 <div className="space-y-1">
-                                    <p className="text-xl font-black text-slate-300 uppercase tracking-tight italic leading-none">Nominal State</p>
-                                    <p className="text-[10px] text-slate-500 uppercase font-bold tracking-widest">Score: {currentJson.model_outputs.anomaly_score.toFixed(3)}</p>
+                                    <p className="text-xl font-black text-slate-300 uppercase tracking-tight italic leading-none">{currentJson.result ? 'Nominal State' : 'No Result'}</p>
                                 </div>
                             )}
                         </div>
@@ -644,7 +501,7 @@ const Dashboard = () => {
                             <p className="text-3xl font-black text-white italic">{currentJson.sensor_data.rpm} <span className="text-sm font-normal text-slate-500 not-italic uppercase tracking-widest ml-1">RPM</span></p>
                             <p className="text-3xl font-black text-white italic">{currentJson.sensor_data.torque} <span className="text-sm font-normal text-slate-500 not-italic uppercase tracking-widest ml-1">Nm</span></p>
                         </div>
-                        <p className="text-[10px] text-slate-500 mt-4 uppercase font-bold tracking-tighter">UDI Ref: {currentJson.sensor_data.UDI}</p>
+                        <p className="text-[10px] text-slate-500 mt-4 uppercase font-bold tracking-tighter">Power: {Math.round(powerInWatts(currentJson.sensor_data))} W</p>
                     </div>
 
                     {/* Tool Wear Status */}
@@ -668,7 +525,7 @@ const Dashboard = () => {
 
                 <div className="flex gap-3">
                     {['overview', 'telemetry', 'drift'].map((tab) => (
-                        <button key={tab} onClick={() => setActiveTab(tab)} className={`px-8 py-3 rounded-2xl text-[10px] font-black uppercase tracking-[0.2em] transition-all border ${activeTab === tab ? 'bg-white text-black border-white shadow-xl shadow-white/10' : 'bg-transparent text-slate-500 border-white/10 hover:border-white/20'}`}>
+                        <button key={tab} onClick={() => openTab(tab)} className={`px-8 py-3 rounded-2xl text-[10px] font-black uppercase tracking-[0.2em] transition-all border ${activeTab === tab ? 'bg-white text-black border-white shadow-xl shadow-white/10' : 'bg-transparent text-slate-500 border-white/10 hover:border-white/20'}`}>
                             {tab}
                         </button>
                     ))}
@@ -701,7 +558,7 @@ const Dashboard = () => {
                                             <XAxis dataKey="timestamp" hide />
                                             <YAxis domain={[0, 100]} hide />
                                             <Tooltip contentStyle={{ backgroundColor: '#0d0d0f', border: '1px solid #ffffff10', borderRadius: '20px' }} />
-                                            <Area type="step" dataKey={(d) => (1 - d.model_outputs.failure_probability) * 100} stroke="#3b82f6" strokeWidth={4} fill="url(#pulseGradient)" />
+                                            <Area type="step" dataKey={(d) => d.result ? (1 - d.result.failure_probability) * 100 : null} name="Health %" stroke="#3b82f6" strokeWidth={4} fill="url(#pulseGradient)" />
                                         </AreaChart>
                                     </ResponsiveContainer>
                                 </div>
@@ -744,19 +601,27 @@ const Dashboard = () => {
                                 <div className="flex justify-between items-start">
                                     <div>
                                         <h3 className="text-2xl font-black text-white uppercase italic tracking-tighter">Drift Engine</h3>
-                                        <p className="text-xs text-slate-500 font-bold uppercase tracking-widest mt-1">KS-Test Statistical Integrity Monitoring</p>
+                                        <p className="text-xs text-slate-500 font-bold uppercase tracking-widest mt-1">Readings the service received recently, compared with its training data</p>
                                     </div>
-                                    <button className="flex items-center gap-2 px-6 py-3 bg-white/5 border border-white/10 rounded-2xl text-[9px] font-black uppercase tracking-widest text-slate-400 hover:text-white transition-all">
-                                        <RefreshCcw className="w-3 h-3" /> Baseline Sync
+                                    <button onClick={loadDrift} className="flex items-center gap-2 px-6 py-3 bg-white/5 border border-white/10 rounded-2xl text-[9px] font-black uppercase tracking-widest text-slate-400 hover:text-white transition-all">
+                                        <RefreshCcw className="w-3 h-3" /> Refresh
                                     </button>
                                 </div>
+                                <p className="text-sm text-slate-400">The simulated machines cover a narrower range than the training data, so drift alerts are expected here.</p>
                                 <div className="space-y-4">
-                                    {Object.entries(currentJson.model_outputs.drift_p_values).map(([feature, pValue]) => (
+                                    {!drift?.report && (
+                                        <p className="text-sm text-slate-400">
+                                            {drift?.status === 'insufficient_data'
+                                                ? `The test needs 50 readings. The service has ${drift.current_samples} so far.`
+                                                : 'No drift report came back from the prediction service.'}
+                                        </p>
+                                    )}
+                                    {Object.entries(drift?.report ?? {}).map(([feature, { p_value: pValue }]) => (
                                         <div key={feature} className="p-6 rounded-[1.5rem] bg-white/[0.02] border border-white/5 flex items-center justify-between group hover:border-white/20 transition-all">
                                             <p className="text-sm font-bold text-slate-200 uppercase tracking-tight">{feature}</p>
                                             <div className="flex items-center gap-10">
                                                 <div className="text-right">
-                                                    <p className={`text-xl font-mono ${pValue < config.driftThreshold ? 'text-rose-500 font-black' : 'text-slate-400'}`}>{pValue.toFixed(4)}</p>
+                                                    <p className={`text-xl font-mono ${pValue < config.driftThreshold ? 'text-rose-500 font-black' : 'text-slate-400'}`}>{pValue < 0.0001 ? '< 0.0001' : pValue.toFixed(4)}</p>
                                                     <p className={`text-[8px] font-black uppercase tracking-widest ${pValue < config.driftThreshold ? 'text-rose-600' : 'text-emerald-500'}`}>{pValue < config.driftThreshold ? 'DRIFT ALERT' : 'MODEL STABLE'}</p>
                                                 </div>
                                                 <ChevronRight className="w-5 h-5 text-slate-800 group-hover:text-slate-500 transition-colors" />
@@ -775,11 +640,11 @@ const Dashboard = () => {
                         </h3>
                         <div className="flex-1 min-h-[400px]">
                             <ResponsiveContainer width="100%" height="100%">
-                                <BarChart data={currentJson.model_outputs.feature_importance} layout="vertical" margin={{ left: 10 }}>
+                                <BarChart data={featureImportance} layout="vertical" margin={{ left: 10 }}>
                                     <XAxis type="number" hide />
-                                    <YAxis dataKey="name" type="category" axisLine={false} tickLine={false} tick={{ fill: '#475569', fontSize: 9, fontWeight: 'bold' }} width={100} />
-                                    <Bar dataKey="value" radius={[0, 8, 8, 0]}>
-                                        {currentJson.model_outputs.feature_importance.map((_, i) => (
+                                    <YAxis dataKey="feature" type="category" axisLine={false} tickLine={false} tick={{ fill: '#475569', fontSize: 9, fontWeight: 'bold' }} width={100} />
+                                    <Bar dataKey="importance" radius={[0, 8, 8, 0]}>
+                                        {featureImportance.map((_, i) => (
                                             <Cell key={i} fill={i === 0 ? '#ffffff' : '#1e293b'} />
                                         ))}
                                     </Bar>
@@ -787,9 +652,11 @@ const Dashboard = () => {
                             </ResponsiveContainer>
                         </div>
                         <div className="mt-8 p-6 rounded-3xl bg-blue-500/5 border border-blue-500/10">
-                            <h5 className="text-[10px] font-black text-blue-400 uppercase tracking-widest mb-2 font-bold">Inference Result</h5>
+                            <h5 className="text-[10px] font-black text-blue-400 uppercase tracking-widest mb-2 font-bold">Across all predictions</h5>
                             <p className="text-sm text-slate-400 leading-relaxed font-medium">
-                                The Random Forest classifier is currently prioritizing <span className="text-white font-bold">{currentJson.model_outputs.feature_importance[0].name}</span> as the primary vector for failure prediction.
+                                {featureImportance.length > 0
+                                    ? <>The Random Forest relies most on <span className="text-white font-bold">{featureImportance[0].feature}</span>.</>
+                                    : 'The weights have not arrived from the prediction service.'}
                             </p>
                         </div>
                     </div>
@@ -799,7 +666,7 @@ const Dashboard = () => {
             <footer className="max-w-[1600px] mx-auto px-8 py-12 border-t border-white/5 flex flex-col md:flex-row justify-between items-center gap-6">
                 <div className="flex items-center gap-3 opacity-50">
                     <Database className="w-4 h-4" />
-                    <p className="text-[9px] font-black uppercase tracking-[0.3em] font-bold">SteelPulse Engine • Platform v2.1 • Hardware ID: 0x7E3A-99</p>
+                    <p className="text-[9px] font-black uppercase tracking-[0.3em]">SteelPulse • Simulated machines</p>
                 </div>
                 <div className="flex gap-10">
                     <button onClick={handleExport} className="text-[9px] font-black uppercase tracking-widest text-slate-500 hover:text-white transition-colors font-bold flex items-center gap-2">
