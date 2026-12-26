@@ -17,6 +17,8 @@ const EngineSimulator = () => {
   const [apiError, setApiError] = useState(null);
   const eventSourceRef = useRef(null);
   const telemetryRef = useRef([]);
+  const requestCountRef = useRef(0);
+  const latestAnswerRef = useRef(0);
 
   const startStream = () => {
     if (eventSourceRef.current) {
@@ -71,7 +73,14 @@ const EngineSimulator = () => {
   useEffect(() => {
     if (telemetry.length === 10) {
       const runPrediction = async () => {
-        setApiError(null);
+        // One request goes out per reading, so a slow answer can arrive after a newer one.
+        const requestId = ++requestCountRef.current;
+        const isOutdated = () => {
+          if (requestId < latestAnswerRef.current) return true;
+          latestAnswerRef.current = requestId;
+          return false;
+        };
+
         try {
           // Format based on Car Engine MachineData schema — MUST match backend extraction order
           const payload = telemetry.map(t => ({
@@ -85,17 +94,18 @@ const EngineSimulator = () => {
           console.log("Triggering Inference API Payload:", payload);
 
           // Prediction still has to hit the backend since we can't run Pytorch in browser securely
-          const response = await axios.post(`${API_BASE}/predict/sequence`, { sequence: payload }).catch(() => {
-            // Mock fallback if Render prediction API is totally down
-            return { data: { anomaly: true, failure_probability: 0.95 } };
-          });
+          const response = await axios.post(`${API_BASE}/predict/sequence`, { sequence: payload });
+          if (isOutdated()) return;
 
           console.log("Inference API Response:", response.data);
           setPrediction(response.data);
+          setApiError(null);
 
         } catch (error) {
           console.error("Prediction failed:", error);
-          setApiError("INFERENCE API ERROR");
+          if (isOutdated()) return;
+          setPrediction(null);
+          setApiError("Prediction unavailable");
         }
       };
 
@@ -207,7 +217,7 @@ const EngineSimulator = () => {
           </div>
 
           {/* Inference Result */}
-          <div className={`p-8 rounded-[2.5rem] border transition-all duration-500 ${apiError ? 'bg-rose-500/20 border-rose-500/50' :
+          <div className={`p-8 rounded-[2.5rem] border transition-all duration-500 ${apiError ? 'bg-amber-500/10 border-amber-500/30' :
             !prediction ? 'bg-[#0d0d0f] border-white/5' :
               prediction.anomaly ? 'bg-rose-500/10 border-rose-500/30' : 'bg-emerald-500/10 border-emerald-500/30'
             } relative overflow-hidden flex flex-col justify-center`}>
@@ -219,8 +229,9 @@ const EngineSimulator = () => {
 
               {apiError ? (
                 <>
-                  <AlertTriangle className="w-12 h-12 text-rose-500 mb-4 animate-pulse" />
-                  <p className="text-xl font-black text-rose-500 uppercase tracking-tighter">{apiError}</p>
+                  <AlertTriangle className="w-12 h-12 text-amber-500 mb-4" />
+                  <p className="text-xl font-black text-amber-500 uppercase tracking-tighter">{apiError}</p>
+                  <p className="text-xs text-amber-400 font-bold mt-2">No result came back from the prediction service, so this engine has not been checked.</p>
                 </>
               ) : !prediction ? (
                 <>
